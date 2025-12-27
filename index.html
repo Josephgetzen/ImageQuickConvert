@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PolyConvert | High-Perf Batch Image Processor</title>
+    
+    <!-- External Libraries via CDN -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/utif@3.1.0/UTIF.min.js"></script>
+
+    <style>
+        :root {
+            --bg-color: #0f172a;
+            --card-bg: #1e293b;
+            --primary: #3b82f6;
+            --primary-hover: #2563eb;
+            --text-main: #f8fafc;
+            --text-muted: #94a3b8;
+            --border: #334155;
+            --success: #10b981;
+            --error: #ef4444;
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+        
+        body {
+            background-color: var(--bg-color);
+            color: var(--text-main);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            min-height: 100vh;
+            padding: 2rem;
+        }
+
+        .container {
+            width: 100%;
+            max-width: 800px;
+            background: var(--card-bg);
+            border-radius: 12px;
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.5);
+            padding: 2rem;
+            border: 1px solid var(--border);
+        }
+
+        header {
+            margin-bottom: 2rem;
+            text-align: center;
+        }
+
+        h1 { font-size: 1.8rem; font-weight: 700; margin-bottom: 0.5rem; letter-spacing: -0.025em; }
+        p.subtitle { color: var(--text-muted); font-size: 0.9rem; }
+
+        .controls {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 1rem;
+            margin-bottom: 1.5rem;
+        }
+
+        .control-group { display: flex; flex-direction: column; gap: 0.5rem; }
+        label { font-size: 0.85rem; color: var(--text-muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; }
+        
+        select, input[type="number"] {
+            background: var(--bg-color);
+            border: 1px solid var(--border);
+            color: var(--text-main);
+            padding: 0.75rem;
+            border-radius: 6px;
+            font-size: 1rem;
+            outline: none;
+            transition: border-color 0.2s;
+        }
+        select:focus, input:focus { border-color: var(--primary); }
+
+        .dropzone {
+            border: 2px dashed var(--border);
+            border-radius: 8px;
+            padding: 3rem 1rem;
+            text-align: center;
+            cursor: pointer;
+            transition: all 0.2s;
+            background: rgba(255,255,255,0.02);
+            margin-bottom: 1.5rem;
+        }
+        
+        .dropzone:hover, .dropzone.active {
+            border-color: var(--primary);
+            background: rgba(59, 130, 246, 0.1);
+        }
+
+        .btn {
+            background: var(--primary);
+            color: white;
+            border: none;
+            padding: 0.75rem 1.5rem;
+            border-radius: 6px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.2s;
+            font-size: 1rem;
+        }
+        .btn:hover { background: var(--primary-hover); }
+        .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+        
+        #fileInput { display: none; }
+
+        .status-area {
+            margin-top: 1rem;
+            background: var(--bg-color);
+            border-radius: 8px;
+            padding: 1rem;
+            border: 1px solid var(--border);
+            max-height: 200px;
+            overflow-y: auto;
+            font-family: 'Courier New', Courier, monospace;
+            font-size: 0.85rem;
+        }
+
+        .log-entry { margin-bottom: 4px; display: flex; justify-content: space-between; }
+        .log-entry.success { color: var(--success); }
+        .log-entry.info { color: var(--text-muted); }
+        .log-entry.error { color: var(--error); }
+
+        .progress-bar-container {
+            width: 100%;
+            height: 6px;
+            background: var(--bg-color);
+            border-radius: 3px;
+            margin-top: 1rem;
+            overflow: hidden;
+            display: none;
+        }
+        
+        .progress-bar {
+            height: 100%;
+            background: var(--primary);
+            width: 0%;
+            transition: width 0.1s linear;
+        }
+
+        .actions {
+            display: flex;
+            justify-content: flex-end;
+            margin-top: 1rem;
+        }
+
+        /* Canvas hidden from view used for processing */
+        #workerCanvas { display: none; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <header>
+        <h1>PolyConvert</h1>
+        <p class="subtitle">Local Batch Image Processor | Supports DNG, HEIC, JPG, PNG, WEBP</p>
+    </header>
+
+    <div class="controls">
+        <div class="control-group">
+            <label for="formatSelect">Export Format</label>
+            <select id="formatSelect">
+                <option value="image/jpeg">JPEG (Joint Photographic Experts Group)</option>
+                <option value="image/png">PNG (Portable Network Graphics)</option>
+                <option value="image/webp">WEBP (Modern Web Format)</option>
+            </select>
+        </div>
+        <div class="control-group">
+            <label for="qualityInput">Quality (0.1 - 1.0)</label>
+            <input type="number" id="qualityInput" min="0.1" max="1.0" step="0.1" value="0.9">
+        </div>
+    </div>
+
+    <div class="dropzone" id="dropzone">
+        <p style="font-size: 1.1rem; font-weight: 500; margin-bottom: 0.5rem;">Drag & Drop Folder Here</p>
+        <p style="color: var(--text-muted); font-size: 0.9rem;">or click to select files</p>
+        <input type="file" id="fileInput" webkitdirectory multiple>
+    </div>
+
+    <div class="progress-bar-container" id="progressContainer">
+        <div class="progress-bar" id="progressBar"></div>
+    </div>
+
+    <div class="status-area" id="statusLog">
+        <div class="log-entry info"><span>Ready. Waiting for input...</span></div>
+    </div>
+
+    <div class="actions">
+        <button id="downloadBtn" class="btn" style="display: none;">Download ZIP</button>
+    </div>
+</div>
+
+<canvas id="workerCanvas"></canvas>
+
+<script>
+    // --- Configuration & State ---
+    const state = {
+        filesToProcess: [],
+        processedFiles: [], // Stores { name: string, blob: Blob }
+        isProcessing: false,
+        zip: null
+    };
+
+    // --- DOM Elements ---
+    const dropzone = document.getElementById('dropzone');
+    const fileInput = document.getElementById('fileInput');
+    const statusLog = document.getElementById('statusLog');
+    const formatSelect = document.getElementById('formatSelect');
+    const qualityInput = document.getElementById('qualityInput');
+    const downloadBtn = document.getElementById('downloadBtn');
+    const progressContainer = document.getElementById('progressContainer');
+    const progressBar = document.getElementById('progressBar');
+    const canvas = document.getElementById('workerCanvas');
+    const ctx = canvas.getContext('2d');
+
+    // --- Event Listeners ---
+    dropzone.addEventListener('click', () => fileInput.click());
+    
+    fileInput.addEventListener('change', handleFileSelect);
+
+    dropzone.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        dropzone.classList.add('active');
+    });
+
+    dropzone.addEventListener('dragleave', () => {
+        dropzone.classList.remove('active');
+    });
+
+    dropzone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dropzone.classList.remove('active');
+        const files = e.dataTransfer.files;
+        if (files.length > 0) processFiles(Array.from(files));
+    });
+
+    downloadBtn.addEventListener('click', generateAndDownloadZip);
+
+    // --- Core Logic ---
+
+    function handleFileSelect(e) {
+        if (e.target.files.length > 0) {
+            processFiles(Array.from(e.target.files));
+        }
+    }
+
+    function log(message, type = 'info') {
+        const div = document.createElement('div');
+        div.className = `log-entry ${type}`;
+        div.innerHTML = `<span>${message}</span>`;
+        statusLog.appendChild(div);
+        statusLog.scrollTop = statusLog.scrollHeight;
+    }
+
+    async function processFiles(files) {
+        // Reset State
+        state.filesToProcess = files.filter(f => f.type.startsWith('image/') || f.name.match(/\.(heic|heif|dng|tif|tiff)$/i));
+        state.processedFiles = [];
+        state.zip = new JSZip();
+        state.isProcessing = true;
+
+        if (state.filesToProcess.length === 0) {
+            log("No valid image files found.", "error");
+            return;
+        }
+
+        // UI Updates
+        downloadBtn.style.display = 'none';
+        progressContainer.style.display = 'block';
+        progressBar.style.width = '0%';
+        statusLog.innerHTML = '';
+        log(`Found ${state.filesToProcess.length} images. Starting batch...`, "info");
+
+        // Processing Loop
+        const targetFormat = formatSelect.value;
+        const quality = parseFloat(qualityInput.value);
+        let completed = 0;
+
+        for (const file of state.filesToProcess) {
+            try {
+                const processed = await convertImage(file, targetFormat, quality);
+                if (processed) {
+                    state.zip.file(processed.name, processed.blob);
+                    log(`Processed: ${file.name} -> ${processed.name}`, "success");
+                }
+            } catch (err) {
+                console.error(err);
+                log(`Failed: ${file.name} (${err.message})`, "error");
+            }
+            
+            completed++;
+            const percent = (completed / state.filesToProcess.length) * 100;
+            progressBar.style.width = `${percent}%`;
+        }
+
+        log("Batch processing complete.", "info");
+        downloadBtn.style.display = 'block';
+        state.isProcessing = false;
+    }
+
+    async function convertImage(file, targetMime, quality) {
+        const ext = file.name.split('.').pop().toLowerCase();
+        const targetExt = targetMime.split('/')[1];
+        
+        // 1. Pass-through Check
+        // If input mime matches target, or extension matches target, just copy the file.
+        // Note: DNG/HEIC usually have different mimes, so this is safe for JPG/PNG.
+        if (file.type === targetMime) {
+            return { name: file.name, blob: file };
+        }
+
+        // 2. Handle HEIC/HEIF
+        if (ext === 'heic' || ext === 'heif') {
+            return await processHEIC(file, targetMime, quality, targetExt);
+        }
+
+        // 3. Handle DNG/TIFF (Raw)
+        if (ext === 'dng' || ext === 'tif' || ext === 'tiff') {
+            return await processDNG(file, targetMime, quality, targetExt);
+        }
+
+        // 4. Handle Standard Images (JPG, PNG, WEBP, BMP)
+        return await processStandard(file, targetMime, quality, targetExt);
+    }
+
+    // --- Processor: Standard Images ---
+    function processStandard(file, targetMime, quality, targetExt) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                const img = new Image();
+                img.onload = () => {
+                    const blob = drawAndExport(img, targetMime, quality);
+                    const newName = file.name.substring(0, file.name.lastIndexOf('.')) + '.' + targetExt;
+                    resolve({ name: newName, blob: blob });
+                };
+                img.onerror = () => reject(new Error("Image load error"));
+                img.src = e.target.result;
+            };
+            reader.readAsDataURL(file);
+        });
+    }
+
+    // --- Processor: HEIC ---
+    async function processHEIC(file, targetMime, quality, targetExt) {
+        try {
+            // heic2any converts blob to blob directly
+            const outputBlob = await heic2any({
+                blob: file,
+                toType: targetMime,
+                quality: quality
+            });
+            
+            // Handle edge case where heic2any returns an array
+            const finalBlob = Array.isArray(outputBlob) ? outputBlob[0] : outputBlob;
+            const newName = file.name.substring(0, file.name.lastIndexOf('.')) + '.' + targetExt;
+            
+            return { name: newName, blob: finalBlob };
+        } catch (e) {
+            throw new Error("HEIC conversion failed: " + e.message);
+        }
+    }
+
+    // --- Processor: DNG/TIFF (UTIF.js) ---
+    function processDNG(file, targetMime, quality, targetExt) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                try {
+                    const buffer = e.target.result;
+                    const ifds = UTIF.decode(buffer);
+                    
+                    if (!ifds || ifds.length === 0) {
+                        throw new Error("Could not decode DNG/TIFF structure.");
+                    }
+
+                    // Decode the first image in the IFD list
+                    UTIF.decodeImage(buffer, ifds[0]);
+                    
+                    const timage = ifds[0];
+                    const rgba = UTIF.toRGBA8(timage);
+                    const width = timage.width;
+                    const height = timage.height;
+
+                    // Put into canvas
+                    canvas.width = width;
+                    canvas.height = height;
+                    const imgData = ctx.createImageData(width, height);
+                    
+                    // Copy UTIF array to Canvas array
+                    for (let i = 0; i < rgba.length; i++) {
+                        imgData.data[i] = rgba[i];
+                    }
+                    ctx.putImageData(imgData, 0, 0);
+
+                    // Export
+                    canvas.toBlob((blob) => {
+                        if(!blob) reject(new Error("Canvas to Blob failed"));
+                        const newName = file.name.substring(0, file.name.lastIndexOf('.')) + '.' + targetExt;
+                        resolve({ name: newName, blob: blob });
+                    }, targetMime, quality);
+
+                } catch (err) {
+                    reject(err);
+                }
+            };
+            reader.readAsArrayBuffer(file);
+        });
+    }
+
+    // --- Helper: Canvas Draw & Export ---
+    function drawAndExport(img, mime, quality) {
+        // We use a helper here to ensure synchronous canvas drawing logic isn't duplicated
+        canvas.width = img.width;
+        canvas.height = img.height;
+        ctx.drawImage(img, 0, 0);
+        
+        // Unfortunately canvas.toBlob is async, but we need the blob. 
+        // In processStandard we handle this async. 
+        // For sync-like logic here, we use dataURL then fetch (hacky but works for sync flow in simple blocks) 
+        // OR better, we return a Promise in the parent.
+        
+        // Wait, standard canvas.toDataURL is synchronous.
+        const dataUrl = canvas.toDataURL(mime, quality);
+        
+        // Convert DataURL to Blob
+        const byteString = atob(dataUrl.split(',')[1]);
+        const ab = new ArrayBuffer(byteString.length);
+        const ia = new Uint8Array(ab);
+        for (let i = 0; i < byteString.length; i++) {
+            ia[i] = byteString.charCodeAt(i);
+        }
+        return new Blob([ab], { type: mime });
+    }
+
+    function generateAndDownloadZip() {
+        if (!state.zip) return;
+        
+        log("Generating ZIP file...", "info");
+        state.zip.generateAsync({ type: "blob" }).then(function(content) {
+            saveAs(content, "converted_images.zip");
+            log("Download started!", "success");
+        });
+    }
+
+</script>
+</body>
+</html>
